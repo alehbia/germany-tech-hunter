@@ -1,0 +1,37 @@
+test_atom (test_offers.LogicTest.test_atom) ... ok
+test_currency (test_offers.LogicTest.test_currency) ... ok
+test_exact_discount (test_offers.LogicTest.test_exact_discount) ... ok
+test_free_tech (test_offers.LogicTest.test_free_tech) ... ok
+test_gift (test_offers.LogicTest.test_gift) ... ok
+test_gift_not_contest (test_offers.LogicTest.test_gift_not_contest) ... ok
+test_gift_not_shipping (test_offers.LogicTest.test_gift_not_shipping) ... ok
+test_gift_purchase (test_offers.LogicTest.test_gift_purchase) ... ok
+test_gift_registration (test_offers.LogicTest.test_gift_registration) ... ok
+test_parse_price (test_offers.LogicTest.test_parse_price) ... ok
+test_percent_only (test_offers.LogicTest.test_percent_only) ... ok
+test_polish (test_offers.LogicTest.test_polish) ... ok
+test_price_fields (test_offers.LogicTest.test_price_fields) ... ok
+test_rss (test_offers.LogicTest.test_rss) ... ok
+test_shipping_not_discount (test_offers.LogicTest.test_shipping_not_discount) ... ok
+test_specialist_gift (test_offers.LogicTest.test_specialist_gift) ... ok
+test_tech (test_offers.LogicTest.test_tech) ... ok
+test_tech_accessory (test_offers.LogicTest.test_tech_accessory) ... ok
+test_threshold (test_offers.LogicTest.test_threshold) ... ok
+test_up_to (test_offers.LogicTest.test_up_to) ... ok
+test_url (test_offers.LogicTest.test_url) ... ok
+test_xml_attack (test_offers.LogicTest.test_xml_attack) ... ok
+test_direct_listing (test_offers.MailTests.test_direct_listing) ... ok
+test_mail_explicit_failure (test_offers.MailTests.test_mail_explicit_failure) ... ok
+test_mail_price (test_offers.MailTests.test_mail_price) ... ok
+test_mail_spoof_domain (test_offers.MailTests.test_mail_spoof_domain) ... ok
+test_mail_unknown (test_offers.MailTests.test_mail_unknown) ... ok
+test_429 (test_offers.StoreTest.test_429) ... ok
+test_dedup_pending (test_offers.StoreTest.test_dedup_pending) ... ok
+test_freshness (test_offers.StoreTest.test_freshness) ... ok
+test_limit_queue (test_offers.StoreTest.test_limit_queue) ... ok
+test_rss_scan_interval (test_offers.StoreTest.test_rss_scan_interval) ... ok
+
+----------------------------------------------------------------------
+Ran 32 tests in 0.112s
+
+OK

@@ -1,0 +1,12 @@
+{
+  "title": "Germany Tech Hunter",
+  "mode": "tech",
+  "limit": 20,
+  "sources": [
+    {
+      "name": "mydealz DE",
+      "country": "DE",
+      "url": "https://www.mydealz.de/rss/new"
+    }
+  ]
+}
