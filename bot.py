@@ -6,10 +6,14 @@ import logging
 import os
 import time
 import re
+import hashlib
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 from pathlib import Path
+from decimal import Decimal
+from urllib.error import HTTPError, URLError
+from xml.etree.ElementTree import ParseError
 from dotenv import load_dotenv
 
 ROOT=Path(__file__).resolve().parent
@@ -17,12 +21,17 @@ load_dotenv(ROOT/".env")
 from telegram import InlineKeyboardButton,InlineKeyboardMarkup,Update
 from telegram.ext import Application,CommandHandler,CallbackQueryHandler
 import offer_store as store
-from offer_worker import scan,max_age,message,fetch
-from offer_logic import parse_feed,classify
-from news_sources import parse_gdelt,classify_news
+from offer_worker import max_age,message,fetch,retry_after,INTERVAL
+from offer_logic import parse_feed,classify,PRICE_RE,parse_price,price_pair,CONDITIONAL,CONTEST
+from news_sources import parse_gdelt,classify_news,GIVE,AUCTION,REUSE,AVAILABLE
 
 CONFIG=json.loads((ROOT/"settings.json").read_text(encoding="utf-8"))
 MODE=CONFIG["mode"]
+# Direct product feed from a German hardware retailer; no account or mail.
+if MODE=="tech" and not any("mindfactory.de" in src["url"] for src in CONFIG["sources"]):
+    CONFIG["sources"].append({"name":"Mindfactory — уценка и акции", "country":"DE",
+        "url":"https://www.mindfactory.de/schnaepp_shop_rss.xml","kind":"deal","interval":3600})
+
 ADMIN_ID=int(os.getenv("ADMIN_ID","407615803"))
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -41,7 +50,7 @@ def limit():
 def keyboard():
     rows=[
         [InlineKeyboardButton("🔎 Проверить сейчас",callback_data="scan")],
-        [InlineKeyboardButton("📋 Все найденные записи",callback_data="raw:menu")],
+        [InlineKeyboardButton("💻 Найденная компьютерная техника",callback_data="raw:menu")],
         [InlineKeyboardButton("📊 Источники и статистика",callback_data="status")],
         [InlineKeyboardButton("▶️ Включить",callback_data="resume"),
          InlineKeyboardButton("⏸ Пауза",callback_data="pause")]
@@ -58,13 +67,13 @@ def keyboard():
 
 def status():
     state=store.stats()
-    text=f"Germany Tech Hunter 2.1\nРежим: {'включён' if store.get('enabled')=='1' else 'пауза'}\n"
+    text=f"Germany Tech Hunter 2.2\nРежим: {'включён' if store.get('enabled')=='1' else 'пауза'}\n"
     if MODE=="discount":
         text+=f"Порог: от {limit()}% (расчёт по опубликованной паре цен)\n"
     elif MODE=="tech":
         text+=f"Бюджет: до {limit()} €; новости без подтверждённой цены маркируются отдельно\n"
     text+=f"Уведомлений доставлено: {state.get('sent',0)}\nВ очереди: {state.get('pending',0)}\n\n"
-    text+=f"Записей для просмотра: {raw_count()}\n\n"
+    text+=f"Техники для просмотра: {raw_count()}\n\n"
     for src in CONFIG["sources"]:
         text+=f"• {src['name']}: {store.source(src['url'])['status']}\n"
         if src.get("kind")=="gdelt":
@@ -78,9 +87,77 @@ def status():
 
 
 PAGE_SIZE=5
+COMPUTER=re.compile(
+    r"\b(?:laptops?|notebooks?|netbooks?|chromebooks?|macbooks?|thinkpads?|thinkcentres?|"
+    r"computers?|rechner[n]?|desktop(?:s|rechner)?|mini[- ]?pcs?|gaming[- ]?pcs?|"
+    r"pcs?|tablets?|ipads?|imacs?|mac mini|surface (?:pro|go|laptop)|galaxy tab|"
+    r"latitude|optiplex|ideapad|elitebook|probook|vivobook|aspire|precision workstation|"
+    r"workstations?|raspberry pi|mainboards?|motherboards?|grafikkarten?|graphikkarten?|"
+    r"prozessoren?|cpu[s]?|gpu[s]?|arbeitsspeicher|ram[- ]?riegel|ram|ddr[345]|ssd[s]?|hdd[s]?|"
+    r"festplatten?|monitore?|computertechnik|pc[- ]?hardware|it[- ]?hardware|it[- ]?geräte|"
+    r"computerteile|pc[- ]?teile|pc[- ]?netzteil[e]?|computerspende[n]?|laptopspende[n]?|"
+    r"notebook[- ]?display[s]?|rtx[ -]?\d{3,4}|gtx[ -]?\d{3,4}|radeon rx[ -]?\d{3,4}|"
+    r"ryzen[ -]?[3579]|core i[3579]|intel core|samsung 9[789]0 (?:pro|evo))\b",
+    re.I
+)
+NONTECH=re.compile(r"\b(?:parfum|parfüm|parfuem|eau de toilette|eau de parfum|duftwasser|"
+    r"kosmetik|make[- ]?up|shampoo|duschgel|deo|deodorant|kleid|kleidung|jacke|jacken|"
+    r"schuhe|sneaker|stiefel|jeans|hose|hosen|t[- ]?shirts?|pullover|hoodies?|mode|"
+    r"handtasche|rucksack|badeanzug|bikini|socken|unterwäsche|"
+    r"perfume|fragrance|clothing|shoes|dress|shirt|sweater|shampoo|"
+    r"pc[- ]?spiel[e]?|pc[- ]?games?|spielcode|game key|softwarelizenz|"
+    r"antivirus|vpn[- ]?abo|windows[- ]?key|office[- ]?lizenz|steam[- ]?key)\b",re.I)
+ACCESSORY_ONLY=re.compile(r"\b(?:laptop|notebook|tablet|ipad|macbook)[- ]?(?:hülle|tasche|rucksack|ständer|schutzfolie|"
+    r"schutzhülle|sleeve|case|halterung)\b|^(?:hülle|schutzhülle|schutzfolie|tasche|"
+    r"rucksack|ständer|halterung|case|sleeve|ladekabel|usb[- ]?kabel|ladestation)\b",re.I)
+NOT_OFFER_NEWS=re.compile(r"\b(?:kaufberatung|vergleichstest|produkttest|review|gewinnspiel|"
+    r"verlosung|betrug|gestohlen|diebstahl|spendenaufruf|gesucht|sammelaktion)\b",re.I)
+
+def tech_candidate(title,summary="",kind="deal"):
+    title=title or ""
+    if NONTECH.search(title) or ACCESSORY_ONLY.search(title):
+        return False
+    if kind=="fundtruhe":
+        # The Mastodon RSS description may contain the actual article name.
+        if NONTECH.search(summary) or ACCESSORY_ONLY.search(summary):
+            return False
+        return bool(COMPUTER.search(title+" "+summary))
+    if kind in ("gdelt","news"):
+        t=title+" "+summary
+        if NOT_OFFER_NEWS.search(title):
+            return False
+        # Not a generic article about computing: must mention a possible transfer,
+        # clearance, auction or reuse opportunity.
+        hardware=COMPUTER.search(title) or (
+            (GIVE.search(title) or AUCTION.search(title) or REUSE.search(title)) and COMPUTER.search(summary))
+        return bool(hardware and (GIVE.search(t) or AUCTION.search(t) or
+                                  (REUSE.search(t) and AVAILABLE.search(t))))
+    return bool(COMPUTER.search(title))
+
+NOT_DIRECT_PRICE=re.compile(r"\b(?:gutschein|coupon|cashback|rabattcode|monatlich|rate|miete|leasing|abo|"
+                            r"anzahlung|pfand|versandkosten|preisfehler|gewinnspiel|pro monat)\b|"
+                            r"\d+(?:[,.]\d+)?\s*€\s*(?:rabatt|ersparnis|sparen)",re.I)
+
+def record_price(r,offer):
+    if offer and "price_eur" in offer:
+        try:
+            return Decimal(offer["price_eur"])
+        except Exception:
+            pass
+    if r.get("kind")=="deal":
+        pair=price_pair(r)
+        if pair and pair[0][1]=="EUR":
+            return pair[0][0]
+        if re.search(r"zu verschenken|kostenlos abzugeben",r["title"],re.I):
+            return Decimal(0)
+        amounts=PRICE_RE.findall(r["title"])
+        if len(amounts)==1:
+            val=parse_price(amounts[0])
+            if val and val[1]=="EUR":
+                return val[0]
+    return None
 
 def raw_init():
-    """Add a separate cache without touching notification history or settings."""
     with store.connection() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS raw_records (
             source_url TEXT NOT NULL, url TEXT NOT NULL, source_name TEXT NOT NULL,
@@ -89,70 +166,120 @@ def raw_init():
             PRIMARY KEY(source_url,url)
         )""")
         db.execute("CREATE INDEX IF NOT EXISTS raw_records_date ON raw_records(published DESC)")
-        # Previous versions did not keep actual records. Re-fetch one time only,
-        # without immediately retrying blocked or failed sources.
-        migrated=db.execute("SELECT value FROM settings WHERE key='raw_view_migrated_v1'").fetchone()
+        migrated=db.execute("SELECT value FROM settings WHERE key='raw_tech_only_v2'").fetchone()
         if not migrated:
+            # Remove off-topic previous cache while preserving all unrelated
+            # settings, offer history and delivery state.
+            for row in db.execute("SELECT source_url,url,title FROM raw_records").fetchall():
+                kind=next((src.get("kind","deal") for src in CONFIG["sources"] if src["url"]==row["source_url"]),"deal")
+                if not tech_candidate(row["title"],"",kind):
+                    db.execute("DELETE FROM raw_records WHERE source_url=? AND url=?",(row["source_url"],row["url"]))
+            # Successful sources are allowed a single refresh after >=15 min.
+            # Do not reset errors or rate-limit pauses.
             for src in CONFIG["sources"]:
                 interval=max(900,int(src.get("interval",900)))
                 db.execute("""UPDATE sources SET etag='', modified='',
                     next_at=MAX(0,next_at-?+900)
                     WHERE url=? AND (status LIKE 'OK:%' OR status LIKE 'Без изменений%')""",
                     (interval,src["url"]))
-            db.execute("INSERT INTO settings(key,value) VALUES ('raw_view_migrated_v1','1')")
+            db.execute("INSERT INTO settings(key,value) VALUES ('raw_tech_only_v2','1')")
 
 def raw_replace(source,records,threshold,now):
     rows={}
+    offers={}
     kind=source.get("kind","deal")
     age=max_age(MODE) if kind!="deal" or MODE!="tech" else 2*86400
+    total=0
     for r in records:
         if not now-age<=r["published"]<=now+3600:
             continue
+        total+=1
         r["kind"]=kind
-        offer=classify_news(r,threshold) if MODE=="tech" and kind in ("gdelt","news","fundtruhe") else classify(r,MODE,threshold)
-        note=("Подходит по текущему фильтру" if offer else
-              "Не прошла фильтр тематики, цены или условий")
-        rows[r["url"]]=(source["url"],r["url"],source["name"],r["title"][:300],
+        if not tech_candidate(r["title"],r.get("summary",""),kind):
+            continue
+        offer=classify_news(r,threshold) if kind in ("gdelt","news","fundtruhe") else classify(r,MODE,threshold)
+        price=record_price(r,offer)
+        uncertain=kind=="deal" and (NOT_DIRECT_PRICE.search(r["title"]) or CONDITIONAL.search(r["title"]) or CONTEST.search(r["title"]))
+        if uncertain:
+            offer=None
+            price=None
+        if kind=="deal" and offer is None and price is not None and price<=Decimal(threshold):
+            # Models and components accepted by the more specific hardware matcher.
+            offer={"id":hashlib.sha256(("tech-model|"+r["url"]+"|"+str(price)).encode()).hexdigest(),
+                   "headline":"💻 Компьютерная техника • Германия","detail":f"Указана цена: {price:.2f} €.",
+                   "warn":"Проверь, что цена относится к товару, а также наличие, доставку и состояние.",
+                   "price_eur":str(price),"key":"tech-model","title":r["title"],"url":r["url"],
+                   "source":source["name"],"country":"DE","published":r["published"]}
+        if kind=="fundtruhe":
+            note="Условия организации и доступность нужно проверить."
+        elif kind in ("gdelt","news"):
+            note="Возможность получить технику; цена и наличие не подтверждены."
+            if price is not None:
+                note+=f" В тексте: {price:.2f} €."
+        elif price is None:
+            note="Цена не указана в заголовке — проверь по ссылке."
+        elif price>Decimal(threshold):
+            note=f"Цена в источнике {price:.2f} € — выше бюджета {threshold} €."
+        else:
+            note=f"Указана цена {price:.2f} €; проверь условия, доставку и наличие."
+        title=r["title"]
+        if kind=="fundtruhe" and not COMPUTER.search(title):
+            title=(title+" — "+r.get("summary","")[:180])[:300]
+        rows[r["url"]]=(source["url"],r["url"],source["name"],title[:300],
                          int(r["published"]),now,int(bool(offer)),note)
-    # A successful fetch replaces only that source's latest view; no duplicate URLs.
-    # A failed fetch or HTTP 304 leaves the previous successful snapshot intact.
+        if offer:
+            offers[offer["id"]]=offer
     with store.connection() as db:
         db.execute("DELETE FROM raw_records WHERE source_url=?",(source["url"],))
         db.executemany("INSERT INTO raw_records VALUES (?,?,?,?,?,?,?,?)",rows.values())
-    return len(rows)
+    return total,len(rows),list(offers.values())
 
 def diagnostic(raw):
-    # Only a short readable service error, with no request URLs or HTML dumps.
     txt=raw[:600].decode("utf-8",errors="replace").strip()
     if not txt:
         return "Пустой ответ"
     if txt.startswith("<"):
         return "Получена HTML/XML-страница вместо JSON"
-    txt=" ".join(txt.split())
-    txt=re.sub(r"https?://\S+","[ссылка]",txt)
-    return txt[:160]
+    return re.sub(r"https?://\S+","[ссылка]"," ".join(txt.split()))[:160]
 
-def recording_fetch(source,state,threshold,now=None,fetcher=fetch):
-    raw,etag,modified=fetcher(source,state)
-    kind=source.get("kind","deal")
-    try:
-        records=parse_gdelt(raw,source) if kind=="gdelt" else parse_feed(raw,source)
-    except Exception:
-        if kind=="gdelt":
-            store.set("raw_diag:"+source["url"],diagnostic(raw))
-        # Let the existing scanner process the error and keep its normal backoff.
-        return raw,etag,modified
-    raw_replace(source,records,threshold,int(time.time() if now is None else now))
-    if kind=="gdelt":
-        store.set("raw_diag:"+source["url"],"")
-    return raw,etag,modified
-
-def collect():
+def collect(fetcher=fetch,now=None):
+    """Retrieve actual RSS/API data once, filter before saving or sending."""
     threshold=limit()
-    now=int(time.time())
-    def observe(source,state):
-        return recording_fetch(source,state,threshold,now=now)
-    return scan(CONFIG,threshold,now=now,fetcher=observe)
+    now=int(time.time() if now is None else now)
+    fresh=0
+    for source in CONFIG["sources"]:
+        url=source["url"]
+        state=store.source(url)
+        if now<state["next_at"]:
+            continue
+        etag,modified=state["etag"] or "",state["modified"] or ""
+        interval=max(INTERVAL,int(source.get("interval",INTERVAL)))
+        kind=source.get("kind","deal")
+        try:
+            raw,new_etag,new_modified=fetcher(source,state)
+            try:
+                records=parse_gdelt(raw,source) if kind=="gdelt" else parse_feed(raw,source)
+            except (ValueError,ParseError):
+                if kind=="gdelt":
+                    store.set("raw_diag:"+url,diagnostic(raw))
+                raise
+            total,tech,found=raw_replace(source,records,threshold,now)
+            if kind=="gdelt":
+                store.set("raw_diag:"+url,"")
+            for offer in found:
+                if store.enqueue(offer,now):
+                    fresh+=1
+            store.save_source(url,new_etag,new_modified,now+interval,
+                              f"OK: техника {tech} из {total}; подходят {len(found)}",tech)
+        except HTTPError as exc:
+            if exc.code==304:
+                store.save_source(url,etag,modified,now+interval,"Без изменений (304)",state["last_count"])
+            else:
+                delay=retry_after(exc.headers.get("Retry-After") if exc.headers else None,now) if exc.code==429 else 86400 if exc.code in (401,403,404) else 3600
+                store.save_source(url,etag,modified,now+delay,f"HTTP {exc.code}; пауза",0)
+        except (OSError,ValueError,ParseError,URLError) as exc:
+            store.save_source(url,etag,modified,now+3600,f"Недоступен: {type(exc).__name__}; пауза",0)
+    return fresh
 
 def raw_where(selector):
     if selector=="all":
@@ -185,27 +312,28 @@ def raw_rows(selector,page):
 
 def raw_menu():
     total=raw_count()
-    text=("📋 Все найденные записи\n\n"
-        f"В базе просмотра: {total}\n"
-        "Здесь доступны исходные результаты последней успешной проверки каждого источника. "
-        "Открой ссылку, даже если запись не прошла фильтр.\n"
+    text=("💻 Найденная компьютерная техника\n\n"
+        f"Компьютерной техники: {total}\n"
+        "Здесь только компьютерная техника и новости о её передаче, распродаже или аукционах. "
+        "Варианты дороже бюджета или без указанной цены отмечены отдельно.\n"
         "Отметка фильтра относится к моменту проверки.")
     if not total:
         text+="\n\nПока база просмотра пуста. Старые счётчики не содержали самих записей; они появятся после новой успешной проверки."
     buttons=[
-        [InlineKeyboardButton(f"Все ({total})",callback_data="raw:all:0")],
+        [InlineKeyboardButton(f"Вся компьютерная техника ({total})",callback_data="raw:all:0")],
         [InlineKeyboardButton(f"✅ Подходящие ({raw_count('ok')})",callback_data="raw:ok:0")],
-        [InlineKeyboardButton(f"↪ Отсеянные ({raw_count('bad')})",callback_data="raw:bad:0")],
+        [InlineKeyboardButton(f"↪ Вне бюджета/без точных условий ({raw_count('bad')})",callback_data="raw:bad:0")],
     ]
     for i,src in enumerate(CONFIG["sources"]):
         selector="s"+str(i)
         buttons.append([InlineKeyboardButton(f"{src['name']} ({raw_count(selector)})",callback_data=f"raw:{selector}:0")])
+    buttons.append([InlineKeyboardButton("♻ Открыть каталог Fundtruhe",url="https://computertruhe.de/fundtruhe/")])
     buttons.append([InlineKeyboardButton("⬅ Главное меню",callback_data="home")])
     return text,InlineKeyboardMarkup(buttons)
 
 def raw_view(selector,page):
     rows,total,page,pages=raw_rows(selector,page)
-    names={"all":"Все записи","ok":"Подходящие","bad":"Не прошедшие фильтр"}
+    names={"all":"Вся компьютерная техника","ok":"Подходящие","bad":"Техника вне фильтра цены или условий"}
     title=names.get(selector)
     if title is None:
         title=CONFIG["sources"][int(selector[1:])]["name"]
@@ -273,7 +401,7 @@ async def start(update:Update,context):
     store.set("report_chat",update.effective_chat.id)
     store.set("enabled","1")
     await update.effective_message.reply_text(
-        "Germany Tech Hunter 2.1\n\nАвтомониторинг включён. Проверяет RSS и новости каждые 30–60 минут; "
+        "Germany Tech Hunter 2.2\n\nАвтомониторинг включён. Проверяет RSS и новости каждые 30–60 минут; "
         "сообщения отправляются только тебе.\n"
         "Никаких автоматических покупок, заказов или заявок.",
         reply_markup=keyboard())
@@ -287,7 +415,7 @@ async def menu(update,context):
         return
     markup=keyboard()
     if q.data=="home":
-        text="Germany Tech Hunter 2.1\nВыбери действие."
+        text="Germany Tech Hunter 2.2\nВыбери действие."
     elif q.data=="raw:menu":
         text,markup=raw_menu()
     elif q.data.startswith("raw:"):
