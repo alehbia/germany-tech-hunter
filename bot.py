@@ -14,7 +14,6 @@ from telegram import InlineKeyboardButton,InlineKeyboardMarkup,Update
 from telegram.ext import Application,CommandHandler,CallbackQueryHandler
 import offer_store as store
 from offer_worker import scan,max_age,message
-from classified_mail import read_saved_search_mail
 
 CONFIG=json.loads((ROOT/"settings.json").read_text(encoding="utf-8"))
 MODE=CONFIG["mode"]
@@ -56,19 +55,17 @@ def status():
     if MODE=="discount":
         text+=f"Порог: от {limit()}% (расчёт по опубликованной паре цен)\n"
     elif MODE=="tech":
-        text+=f"Бюджет: до {limit()} €; объявления без цены маркируются отдельно\n"
+        text+=f"Бюджет: до {limit()} €; новости без подтверждённой цены маркируются отдельно\n"
     text+=f"Уведомлений доставлено: {state.get('sent',0)}\nВ очереди: {state.get('pending',0)}\n\n"
     for src in CONFIG["sources"]:
         text+=f"• {src['name']}: {store.source(src['url'])['status']}\n"
     if MODE=="tech":
-        text+=f"• Kleinanzeigen: {store.source('imap://kleinanzeigen-alerts')['status']}\n"
+        text+="\nЛичные аккаунты и почта не используются."
     return text
 
 
 def collect():
     found=scan(CONFIG,limit())
-    if MODE=="tech":
-        found+=read_saved_search_mail(limit())
     return found
 
 
@@ -110,7 +107,7 @@ async def start(update:Update,context):
     store.set("report_chat",update.effective_chat.id)
     store.set("enabled","1")
     await update.effective_message.reply_text(
-        CONFIG["title"]+"\n\nАвтомониторинг включён. Проверяет источники каждые 15 минут; "
+        CONFIG["title"]+"\n\nАвтомониторинг включён. Проверяет RSS и новости каждые 30–60 минут; "
         "сообщения отправляются только тебе.\n"
         "Никаких автоматических покупок, заказов или заявок.",
         reply_markup=keyboard())

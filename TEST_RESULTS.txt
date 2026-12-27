@@ -30,8 +30,27 @@ test_dedup_pending (test_offers.StoreTest.test_dedup_pending) ... ok
 test_freshness (test_offers.StoreTest.test_freshness) ... ok
 test_limit_queue (test_offers.StoreTest.test_limit_queue) ... ok
 test_rss_scan_interval (test_offers.StoreTest.test_rss_scan_interval) ... ok
+test_429_wait (test_news.Integration.test_429_wait) ... ok
+test_expired_index (test_news.Integration.test_expired_index) ... ok
+test_gdelt_worker (test_news.Integration.test_gdelt_worker) ... ok
+test_news_rss (test_news.Integration.test_news_rss) ... ok
+test_auction (test_news.NewsTest.test_auction) ... ok
+test_bad_links (test_news.NewsTest.test_bad_links) ... ok
+test_budget (test_news.NewsTest.test_budget) ... ok
+test_condition (test_news.NewsTest.test_condition) ... ok
+test_free_mention_not_guaranteed (test_news.NewsTest.test_free_mention_not_guaranteed) ... ok
+test_gdelt_country_language (test_news.NewsTest.test_gdelt_country_language) ... ok
+test_gdelt_malformed (test_news.NewsTest.test_gdelt_malformed) ... ok
+test_gdelt_parse (test_news.NewsTest.test_gdelt_parse) ... ok
+test_gdelt_query (test_news.NewsTest.test_gdelt_query) ... ok
+test_mastodon_summary (test_news.NewsTest.test_mastodon_summary) ... ok
+test_news_false_positive (test_news.NewsTest.test_news_false_positive) ... ok
+test_no_other_country (test_news.NewsTest.test_no_other_country) ... ok
+test_restricted (test_news.NewsTest.test_restricted) ... ok
+test_reuse (test_news.NewsTest.test_reuse) ... ok
+test_same_news_url_dedup (test_news.NewsTest.test_same_news_url_dedup) ... ok
 
 ----------------------------------------------------------------------
-Ran 32 tests in 0.112s
+Ran 51 tests in 0.226s
 
 OK
